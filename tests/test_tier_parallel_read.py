@@ -14,6 +14,7 @@ object has matched its name. These tests pin:
   growing valid prefix and out-of-order writes do not give one.
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +28,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_tier import (  # noqa: F401  (fixtures are used by name)
+# `fake` and `hub` are test_tier's fixtures. Pytest finds a fixture by the
+# name it is bound to in this module, and a test naming it as a parameter
+# reads to the linter as shadowing the import -- hence F811 off for this file.
+from test_tier import (  # noqa: F401
     OCI_BODY,
     OCI_DIGEST,
     OCI_WRONG,
@@ -44,7 +48,7 @@ from test_tier import (  # noqa: F401  (fixtures are used by name)
     hub,
 )
 
-from app import metrics, ocistore, tier
+from app import metrics, tier
 from app.config import Settings, settings
 
 PART = 7_000  # TRUE_BYTES is 40,000: six parts, the last one short
