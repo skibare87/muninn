@@ -348,6 +348,12 @@ class S3Client:
         """Streamed GET. The caller MUST aclose() the response."""
         return await self._request("GET", key, stream=True)
 
+    async def get_range(self, key: str, start: int, end: int) -> httpx.Response:
+        """GET bytes start..end (inclusive), read into memory. The caller checks
+        for a 206 and a matching Content-Range: a store that ignores Range
+        answers 200 with the whole object."""
+        return await self._request("GET", key, headers={"range": f"bytes={start}-{end}"})
+
     async def get_bytes(self, key: str) -> httpx.Response:
         return await self._request("GET", key)
 

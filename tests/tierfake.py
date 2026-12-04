@@ -50,6 +50,10 @@ class FakeS3:
         self.fail_part_once: set[int] = set()  # part numbers that fail once
         self.check_content_sha = True  # imitate S3 verifying x-amz-content-sha256
         self.check_checksum_header = True  # imitate S3 verifying x-amz-checksum-sha256
+        self.ignore_range = False  # answer a ranged GET 200 with the whole object
+        self.fail_range_once: set[int] = set()  # range starts that fail once (transport)
+        self.short_range: set[int] = set()  # range starts answered one byte short
+        self.ranges: list[tuple[int, int]] = []  # every Range served, in order
 
     # -- helpers for tests ---------------------------------------------------
 
@@ -88,6 +92,20 @@ class FakeS3:
             hdrs = {"content-type": obj.content_type, "content-length": str(len(obj.body))}
             for k, v in obj.metadata.items():
                 hdrs[k] = v
+            rng = headers.get("range")
+            if method == "GET" and rng and not self.ignore_range:
+                a, b = rng.removeprefix("bytes=").split("-")
+                start, end = int(a), min(int(b), len(obj.body) - 1)
+                if start in self.fail_range_once:
+                    self.fail_range_once.discard(start)
+                    raise httpx.ConnectError("injected range failure")
+                self.ranges.append((start, end))
+                body = obj.body[start:end + 1]
+                if start in self.short_range:
+                    body = body[:-1]
+                hdrs["content-length"] = str(len(body))
+                hdrs["content-range"] = f"bytes {start}-{end}/{len(obj.body)}"
+                return 206, hdrs, body
             return 200, hdrs, b"" if method == "HEAD" else obj.body
 
         if method == "PUT" and "uploadId" in query:

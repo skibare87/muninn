@@ -125,6 +125,10 @@ class TierSettings:
     read: bool = True
     write: bool = True
     read_mode: str = "verify-first"  # | "stream"
+    # A verify-first tier read of an object of at least two parts is fetched as
+    # this many concurrent ranged GETs of read_part_size each. 1 = one GET.
+    read_concurrency: int = 4
+    read_part_size: int = 32 * 1024**2
     min_size: int = 0
     upload_concurrency: int = 2
     queue_max: int = 10000
@@ -210,6 +214,13 @@ def parse_tier() -> TierSettings | None:
     if read_mode not in ("verify-first", "stream"):
         raise ValueError(f"XHC_TIER2_READ_MODE must be verify-first|stream, got {read_mode!r}")
 
+    read_concurrency = _env_int("XHC_TIER2_READ_CONCURRENCY", 4)
+    if read_concurrency < 1:
+        raise ValueError(f"XHC_TIER2_READ_CONCURRENCY must be >= 1, got {read_concurrency}")
+    read_part_size = parse_size(os.environ.get("XHC_TIER2_READ_PART_SIZE"), 32 * 1024**2) or 0
+    if read_part_size < 1024**2:
+        raise ValueError(f"XHC_TIER2_READ_PART_SIZE must be at least 1M, got {read_part_size}")
+
     part_size = parse_size(os.environ.get("XHC_TIER2_PART_SIZE"), 64 * 1024**2) or 0
     if part_size < _TIER_MIN_PART:
         raise ValueError(f"XHC_TIER2_PART_SIZE must be at least 5M (S3's part floor), got {part_size}")
@@ -235,6 +246,8 @@ def parse_tier() -> TierSettings | None:
         read=_env_bool("XHC_TIER2_READ", True),
         write=_env_bool("XHC_TIER2_WRITE", True),
         read_mode=read_mode,
+        read_concurrency=read_concurrency,
+        read_part_size=read_part_size,
         min_size=parse_size(os.environ.get("XHC_TIER2_MIN_SIZE"), 0) or 0,
         upload_concurrency=concurrency,
         queue_max=queue_max,

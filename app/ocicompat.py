@@ -409,7 +409,7 @@ async def _tier_blob_verify_first(ref: registry.Ref, job: BlobJob, resp: httpx.R
     tmp = Path(str(job.final_path) + ".tier.incomplete")
     ok = False
     try:
-        got, written = await tier.hash_into(resp, tmp, flush=False)
+        got, written = await tier.read_into(key, resp, tmp, flush=False)
         if "sha256:" + got == job.digest:
             ok = True
         else:

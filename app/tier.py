@@ -365,6 +365,20 @@ async def open_read(key: str, proto: str, kind: str,
     return None
 
 
+class TierRangeError(httpx.HTTPError):
+    """A ranged GET answered with something other than exactly the bytes asked
+    for: not a 206, a Content-Range for other bytes, or a short body. An
+    httpx.HTTPError, so every caller's existing mid-body failure handling
+    (fall through to the upstream, or end a stream job in error) applies."""
+
+
+def _write_and_hash(fh, h, chunk: bytes, flush: bool) -> None:
+    fh.write(chunk)
+    h.update(chunk)
+    if flush:
+        fh.flush()
+
+
 async def hash_into(resp: httpx.Response, tmp: Path, flush: bool,
                     hasher=None) -> tuple[str, int]:
     """Stream a response into `tmp`, hashing each chunk as it is written.
@@ -374,6 +388,10 @@ async def hash_into(resp: httpx.Response, tmp: Path, flush: bool,
     `flush` makes growth visible to a tail-follower (stream mode only).
     `hasher` defaults to sha256; an HF git-blob file passes
     contenthash.hasher_for(etag, size).
+
+    The write and the hash run in a worker thread, one chunk at a time and in
+    order: on the event loop they stalled every other request for the length
+    of each 4 MiB chunk, for the whole of a multi-GB fill.
     """
     h = hasher if hasher is not None else hashlib.sha256()
     written = 0
@@ -383,11 +401,132 @@ async def hash_into(resp: httpx.Response, tmp: Path, flush: bool,
             # The OCI stale-partial sweep's ownership signal (ocistore.hold_partial).
             ocistore.hold_partial(fh)
             async for chunk in resp.aiter_bytes(CHUNK):
-                fh.write(chunk)
-                h.update(chunk)
+                await asyncio.to_thread(_write_and_hash, fh, h, chunk, flush)
                 written += len(chunk)
-                if flush:
-                    fh.flush()
+    finally:
+        metrics.record_tier_bytes(read=written)
+    return h.hexdigest(), written
+
+
+async def read_into(key: str, resp: httpx.Response, tmp: Path, *, flush: bool,
+                    hasher=None) -> tuple[str, int]:
+    """Read a tier object that open_read has answered 200 into `tmp`, hashed.
+
+    One GET (hash_into) when the read is followed (`flush`, stream mode: a
+    tail-follower needs a growing valid prefix, which only an in-order write
+    gives), when the size is unknown, when XHC_TIER2_READ_CONCURRENCY is 1, or
+    when the object is under two parts. Otherwise concurrent ranged GETs
+    (_parallel_into). The caller still owns `resp` and closes it.
+    """
+    t = cfg()
+    try:
+        size = int(resp.headers.get("content-length") or -1)
+    except ValueError:
+        size = -1
+    if flush or t.read_concurrency <= 1 or size < 2 * t.read_part_size:
+        return await hash_into(resp, tmp, flush=flush, hasher=hasher)
+    return await _parallel_into(key, resp, tmp, size, hasher, t.read_part_size,
+                                t.read_concurrency)
+
+
+async def _first_part(resp: httpx.Response, n: int) -> bytes:
+    """The first `n` bytes of the open response. The rest of its body is never
+    read; the caller closes it, which drops that connection."""
+    parts: list[bytes] = []
+    got = 0
+    async for chunk in resp.aiter_bytes(CHUNK):
+        parts.append(chunk)
+        got += len(chunk)
+        if got >= n:
+            break
+    data = b"".join(parts)[:n]
+    if len(data) != n:
+        raise TierRangeError(f"body ended after {len(data)} of the first {n} bytes")
+    return data
+
+
+async def _get_part(key: str, start: int, end: int, size: int) -> bytes:
+    """Bytes start..end (inclusive), checked to be exactly those bytes. A
+    transport error is retried with the same backoff as every other tier call;
+    a wrong answer is not, because a store that answered wrongly once will."""
+    want = f"bytes {start}-{end}/{size}"
+
+    async def once() -> bytes:
+        r = await _s.client.get_range(key, start, end)
+        if r.status_code != 206:
+            raise TierRangeError(f"ranged GET {start}-{end} of {key} answered {r.status_code}")
+        if (r.headers.get("content-range") or "").strip() != want:
+            raise TierRangeError(f"ranged GET of {key}: asked {want}, "
+                                 f"got {r.headers.get('content-range')!r}")
+        if len(r.content) != end - start + 1:
+            raise TierRangeError(f"ranged GET {start}-{end} of {key}: "
+                                 f"{len(r.content)} bytes")
+        return r.content
+
+    return await _retry(once, f"GET {key} {start}-{end}")
+
+
+async def _parallel_into(key: str, resp: httpx.Response, tmp: Path, size: int, hasher,
+                         part: int, concurrency: int) -> tuple[str, int]:
+    """Fetch an object as concurrent ranged GETs, still with ONE hash pass.
+
+    Part 0 is the head of the GET open_read already made; the rest are ranged
+    GETs. Each part is written at its offset as it arrives, in any order, and
+    hashed strictly in order from memory, so the digest is the same one a
+    single GET would have produced and nothing is re-read.
+
+    Nothing follows this file (verify-first only), which is what makes
+    out-of-order writes safe: its size says nothing about which bytes have
+    landed. Memory is bounded at `concurrency` parts: a part holds a slot
+    from the moment its fetch starts until it has been hashed, and slots are
+    taken in part order, so the part the hasher is waiting for always has one.
+    """
+    h = hasher if hasher is not None else hashlib.sha256()
+    nparts = -(-size // part)
+    slots = asyncio.Semaphore(concurrency)
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    loop = asyncio.get_running_loop()
+    # started[i] resolves to part i's fetch task once it holds a slot.
+    started: list[asyncio.Future] = [loop.create_future() for _ in range(nparts)]
+    try:
+        with open(tmp, "wb") as fh:
+            ocistore.hold_partial(fh)
+            fd = fh.fileno()
+
+            async def fetch(i: int) -> bytes:
+                start = i * part
+                end = min(size, start + part) - 1
+                data = (await _first_part(resp, end + 1) if i == 0
+                        else await _get_part(key, start, end, size))
+                await asyncio.to_thread(os.pwrite, fd, data, start)
+                return data
+
+            async def schedule() -> None:
+                for i in range(nparts):
+                    await slots.acquire()
+                    started[i].set_result(asyncio.create_task(fetch(i)))
+
+            scheduler = asyncio.create_task(schedule())
+            try:
+                for i in range(nparts):
+                    data = await (await started[i])
+                    # Drop the future: it holds the task, and the task holds
+                    # the part's bytes for as long as anything references it.
+                    started[i] = None  # type: ignore[call-overload]
+                    await asyncio.to_thread(h.update, data)
+                    written += len(data)
+                    del data
+                    slots.release()
+            finally:
+                scheduler.cancel()
+                rest = [f.result() for f in started
+                        if f is not None and f.done() and not f.cancelled()]
+                for t in rest:
+                    t.cancel()
+                # Awaits every unconsumed part, so none of their failures is
+                # left as an unretrieved task exception.
+                await asyncio.gather(scheduler, *rest, return_exceptions=True)
     finally:
         metrics.record_tier_bytes(read=written)
     return h.hexdigest(), written
@@ -499,7 +638,7 @@ async def _fill_blob_locked(repo_type: str, repo_id: str, etag: str, size: int |
         # tail_follow follows, and is documented as serving unverified bytes.
         tmp = blobs / (f"{etag}.incomplete" if stream else f"{etag}.tier.incomplete")
         try:
-            got, _n = await hash_into(resp, tmp, flush=stream,
+            got, _n = await read_into(key, resp, tmp, flush=stream,
                                       hasher=contenthash.hasher_for(etag, size))
         except (httpx.HTTPError, OSError) as exc:
             tmp.unlink(missing_ok=True)

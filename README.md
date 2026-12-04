@@ -2494,6 +2494,17 @@ the mismatch is only knowable after the last byte.
   a client that has already read every byte keeps them. Defensible for OCI,
   whose clients check the digest themselves. Not defensible for Hugging Face.
 
+**Parallel reads.** A verify-first read of a large object is fetched as
+`XHC_TIER2_READ_CONCURRENCY` concurrent ranged GETs of
+`XHC_TIER2_READ_PART_SIZE` each. A single stream from an object store is often
+much slower than the link. Parts are written at their offsets in whatever order
+they arrive, and hashed strictly in order from memory. So the digest, and the
+rule that nothing is used until it matches, are the same as for one GET. A
+ranged answer that is not exactly the bytes asked for (not a 206, a different
+`Content-Range`, or a short body) falls through to the upstream. So does a
+store that ignores `Range`. Stream mode does not use parallel reads, so it
+still starts sending at once but runs at single-stream speed.
+
 There is **one hash pass** in each direction. A tier read never fetches and then
 re-reads the file to hash it. A tier-verified Hugging Face blob is not hashed
 again by `XHC_HF_VERIFY`, because that would be a second full read of a file
@@ -2851,6 +2862,8 @@ entries need the same `XHC_TIER2_INDEX_KEY`.
 | `XHC_TIER2_SECRET_ACCESS_KEY[_FILE]` | — | static secret, or a file holding it |
 | `XHC_TIER2_READ` / `XHC_TIER2_WRITE` | `true` / `true` | a read-only replica, or a write-only seeding instance |
 | `XHC_TIER2_READ_MODE` | `verify-first` | `verify-first` \| `stream`. `stream` serves unverified bytes; see above |
+| `XHC_TIER2_READ_CONCURRENCY` | `4` | a verify-first tier read of an object at least two parts long is fetched as this many concurrent ranged GETs. `1` is one GET. Stream-mode reads are always one GET, because a client following the file needs it written in order |
+| `XHC_TIER2_READ_PART_SIZE` | `32M` | the size of each ranged GET. Minimum `1M`. One read holds at most concurrency × part size in memory (128 MiB at the defaults), and a prewarm runs up to `XHC_SNAPSHOT_MAX_WORKERS` reads at once |
 | `XHC_TIER2_MIN_SIZE` | `0` | skip the tier for smaller Hugging Face files, and don't write back OCI blobs smaller than this. OCI blob reads cannot apply it, because their size is unknown before the request. Manifests and HF git-blob files are exempt from write-back's limit, and a restore ignores it: when the Hub cannot answer, the tier is the only source. Set above a config blob's size, it stops OCI image manifests restoring, because their small blobs were never written back |
 | `XHC_TIER2_PART_SIZE` | `64M` | single PUT up to this size, multipart above it. Minimum `5M` (S3's floor). Also the memory one upload holds |
 | `XHC_TIER2_UPLOAD_CONCURRENCY` | `2` | concurrent uploads |

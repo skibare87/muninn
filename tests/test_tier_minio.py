@@ -279,6 +279,40 @@ def test_read_through_verifies_against_the_name(live, tmp_path):
     assert got != sha, "the hash, not the length, is what tells them apart"
 
 
+def test_parallel_ranged_read_against_a_real_server(live, tmp_path, monkeypatch):
+    """Ranged GETs, Content-Range and 206 as a real server answers them, not as
+    the fake (written by the same hands as the client) reads the protocol. An
+    uneven last part, and both the right and a same-length wrong object."""
+    from dataclasses import replace
+
+    monkeypatch.setattr(settings, "tier", replace(settings.tier, read_concurrency=3,
+                                                  read_part_size=1024**2))
+    good = os.urandom(5 * 1024**2 + 12_345)
+    sha = hashlib.sha256(good).hexdigest()
+    wrong = bytes(b ^ 1 for b in good)
+    key = tier.hf_content_key("model", "acme/p", sha)
+    bad_key = tier.hf_content_key("model", "acme/p", "f" * 64)
+
+    async def scenario():
+        await tier.probe()
+        await tier._s.client.put(key, good)
+        await tier._s.client.put(bad_key, wrong)
+        out = []
+        for k in (key, bad_key):
+            resp = await tier.open_read(k, "hf", "blob", len(good))
+            try:
+                out.append(await tier.read_into(k, resp, tmp_path / k.rsplit("/", 1)[1],
+                                                flush=False))
+            finally:
+                await resp.aclose()
+        return out
+
+    (got, n), (got_bad, n_bad) = _run(scenario())
+    assert (got, n) == (sha, len(good))
+    assert (tmp_path / sha).read_bytes() == good
+    assert n_bad == len(good) and got_bad != sha
+
+
 def test_list_follows_continuation_tokens_and_reconcile_sizes_the_tier(live):
     """ListObjectsV2 against a real server, across more than one page."""
     async def scenario():
