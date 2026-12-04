@@ -9,6 +9,43 @@ Images are published to `ghcr.io/skibare87/muninn`. Only the full `X.Y.Z` tag is
 immutable; `X.Y`, `latest` and `edge` all move.
 
 
+## v0.9.37 — 2026-12-04
+
+v0.9.37 -- parallel ranged tier reads
+
+A verify-first read from the object-store tier was one GET of the whole
+object, so a large file arrived at whatever one stream from the store gives.
+On Google Cloud Storage that can be far below the link. Every client waited
+for the last byte before getting the first.
+
+A verify-first tier read of an object at least two parts long is now
+fetched as concurrent ranged GETs:
+
+  XHC_TIER2_READ_CONCURRENCY   default 4. 1 restores one GET.
+  XHC_TIER2_READ_PART_SIZE     default 32M, minimum 1M.
+
+Parts are written at their offsets in any order and hashed strictly in
+order. So there is still one hash pass, and nothing is used before the whole
+object matches its name. One read holds at most concurrency x part size in
+memory (128 MiB at the defaults). A prewarm runs up to
+XHC_SNAPSHOT_MAX_WORKERS reads at once.
+
+A ranged answer that is not exactly the bytes asked for falls through to the
+upstream. That covers a status other than 206, a different Content-Range, a
+short body, and a store that ignores Range. Transport errors on a part are
+retried.
+
+Stream mode (XHC_TIER2_READ_MODE=stream) still reads with one in-order GET,
+because a client following the file needs a growing valid prefix.
+
+Also: the single-GET path writes and hashes in a worker thread instead of on
+the event loop. A multi-GB fill no longer stalls other requests for each
+4 MiB chunk.
+
+Upgrade: no configuration change needed. The new defaults apply to every
+verify-first tier read.
+
+
 ## v0.9.36 — 2026-11-05
 
 v0.9.36 -- Google Artifact Registry as a first-class upstream and push target
