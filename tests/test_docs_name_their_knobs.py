@@ -131,10 +131,12 @@ _NOT_READER_FACING = {
 
 def _management_routes() -> set[str]:
     """Every non-protocol path this app serves, from the router itself."""
+    from routewalk import served_routes
+
     from app.main import app
 
     paths = set()
-    for route in app.routes:
+    for route in served_routes(app):
         path = getattr(route, "path", None)
         if not path or not getattr(route, "methods", None):
             continue
@@ -197,6 +199,8 @@ def _route_prefixes() -> set[str]:
     # exactly the features most likely to be new and undocumented. That blind
     # spot is the same shape as the bug this file exists to catch, and it was
     # found by mutating the README and watching the check NOT go red.
+    from routewalk import served_routes
+
     import app.main as main
     from app import console, hfcompat, manage, ocicompat, ocimanage, webauth
 
@@ -208,7 +212,7 @@ def _route_prefixes() -> set[str]:
     # produced "/_auth/_auth" and is the kind of thing a check catches on
     # itself only because its own output is readable.
     collected = [getattr(route, "path", "") for r in routers for route in r.routes]
-    collected += [getattr(route, "path", "") for route in main.app.routes]
+    collected += [getattr(route, "path", "") for route in served_routes(main.app)]
     for path in collected:
         if not path or "{full_path" in path or "{rest" in path:
             continue

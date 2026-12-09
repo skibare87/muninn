@@ -91,16 +91,20 @@ def real_app(monkeypatch, tmp_path):
 def _cache_routes(app):
     """(method, concrete path, route) for every /_cache route in the app."""
     from fastapi.routing import APIRoute
+    from routewalk import served_routes
 
     out = []
-    for route in app.routes:
+    # Included routers are expanded: `app.routes` alone holds one opaque entry
+    # per router, and this walk would find nothing behind them (routewalk.py).
+    for route in served_routes(app):
         path = getattr(route, "path", "")
         if not (path == "/_cache" or path.startswith("/_cache/")):
             continue
         # A non-APIRoute under /_cache (a Mount, a bare Starlette Route) would
         # not carry the route-class gate. Refuse it by name rather than let the
         # loop below skip it.
-        assert isinstance(route, APIRoute), f"{path} is a {type(route).__name__}"
+        declared = route.original_route
+        assert isinstance(declared, APIRoute), f"{path} is a {type(declared).__name__}"
         concrete = re.sub(r"\{[^}]+\}", "x", path)
         for method in sorted(route.methods):
             out.append((method, concrete, route))
@@ -238,28 +242,31 @@ def test_a_route_added_to_a_cache_router_later_is_gated_automatically(
         ran.append(1)
         return {"dummy": True}
 
+    # The router's route list is restored only once the requests are done:
+    # FastAPI resolves an included router's routes at request time, not at
+    # include time, so restoring earlier removes the route under test.
     before = list(mod.router.routes)
     mod.router.add_api_route("/added-later-dummy", dummy, methods=["GET"])
     try:
         app = FastAPI()
         app.include_router(mod.router)
+        client = TestClient(app, raise_server_exceptions=False)
+        path = mod.router.prefix + "/added-later-dummy"
+
+        for unset in (None, "", "  "):
+            monkeypatch.setattr(settings, "manage_token", unset)
+            r = client.get(path)
+            assert r.status_code == 404 and DISABLED in r.text, (r.status_code, r.text)
+
+        monkeypatch.setattr(settings, "manage_token", TOKEN)
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={"authorization": "Bearer nope"}).status_code == 401
+        assert ran == []
+        r = client.get(path, headers={"authorization": f"Bearer {TOKEN}"})
+        assert r.status_code == 200 and r.json() == {"dummy": True}
+        assert ran == [1]
     finally:
         mod.router.routes[:] = before
-    client = TestClient(app, raise_server_exceptions=False)
-    path = mod.router.prefix + "/added-later-dummy"
-
-    for unset in (None, "", "  "):
-        monkeypatch.setattr(settings, "manage_token", unset)
-        r = client.get(path)
-        assert r.status_code == 404 and DISABLED in r.text, (r.status_code, r.text)
-
-    monkeypatch.setattr(settings, "manage_token", TOKEN)
-    assert client.get(path).status_code == 401
-    assert client.get(path, headers={"authorization": "Bearer nope"}).status_code == 401
-    assert ran == []
-    r = client.get(path, headers={"authorization": f"Bearer {TOKEN}"})
-    assert r.status_code == 200 and r.json() == {"dummy": True}
-    assert ran == [1]
 
 
 @pytest.mark.parametrize("path", ["/_cache", "/_cache/", "/_cache/no-such-endpoint",

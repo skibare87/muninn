@@ -1,4 +1,7 @@
-fastapi==0.115.6
+fastapi==0.166.0
+# Pinned directly rather than left to fastapi: it is the HTTP layer every
+# request crosses, and its security fixes should not wait on a fastapi release.
+starlette==1.10.0
 uvicorn[standard]==0.34.0
 httpx==0.28.1
 huggingface_hub[hf_xet]==0.34.4

@@ -53,6 +53,12 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # A RELEASE is built from nothing: a fresh base pull and no layer
+          # cache, so the Dockerfile's `apt-get upgrade` actually runs. With the
+          # cache it is replayed from whichever build first ran it, and the
+          # release ships that day's packages under a new version number.
+          pull: true
+          no-cache: ${{ startsWith(github.ref, 'refs/tags/v') }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

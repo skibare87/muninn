@@ -2,14 +2,22 @@ FROM python:3.12-slim
 
 # hf_xet ships prebuilt wheels; no toolchain needed. curl is here for healthcheck
 # and for poking the management API from inside the container.
+#
+# `apt-get upgrade` because the base tag is rebuilt on its own schedule, not
+# ours: an image built from it can carry Debian packages whose security fixes
+# shipped days earlier. Upgrading here makes the fix date the build date.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv
 
+# pip itself ships in the image and carries its own advisories; the base
+# image's copy lags the release.
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
