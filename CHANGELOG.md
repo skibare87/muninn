@@ -9,6 +9,19 @@ Images are published to `ghcr.io/skibare87/muninn`. Only the full `X.Y.Z` tag is
 immutable; `X.Y`, `latest` and `edge` all move.
 
 
+## v0.9.38 — 2026-12-09
+
+v0.9.38: PyJWT 2.15.1
+
+Security release. PyJWT moves from 2.10.1 to 2.15.1, fixing
+GHSA-ffc3-869f-jxw9 (Critical: PEM public keys mutated with whitespace or
+line endings bypassed the HMAC/asymmetric confusion guard) and every other
+published PyJWT advisory against 2.10.1.
+
+No behaviour or configuration change. The image is also rebuilt on the current
+python:3.12-slim base.
+
+
 ## v0.9.37 — 2026-12-04
 
 v0.9.37 -- parallel ranged tier reads
