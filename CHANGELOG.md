@@ -9,6 +9,26 @@ Images are published to `ghcr.io/skibare87/muninn`. Only the full `X.Y.Z` tag is
 immutable; `X.Y`, `latest` and `edge` all move.
 
 
+## v0.9.39 — 2026-12-09
+
+v0.9.39: fastapi 0.166, starlette 1.10, and a fresh base at every release
+
+Security release.
+
+- starlette 0.41.3 -> 1.10.0 (fastapi 0.115.6 -> 0.166.0), fixing every
+  published starlette advisory against 0.41.3.
+- Debian packages are upgraded at build (openssl 3.5.10, glibc deb13u6 and
+  others), and pip is upgraded.
+- Release builds no longer use the layer cache, so a release carries the
+  packages of its build day.
+
+A scan of this image finds no Critical or High with an available fix. What
+remains with a fix is Python 3.12 itself, fixed only in later Python minor
+versions.
+
+No behaviour or configuration change.
+
+
 ## v0.9.38 — 2026-12-09
 
 v0.9.38: PyJWT 2.15.1
